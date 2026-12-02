@@ -431,8 +431,6 @@ def detail_view() -> rx.Component:
             rx.cond(PublicOrderState.special_catalog,
                 outline_button("Volver", on_click=PublicOrderState.show_special_category(PublicOrderState.selected_category_id), navigation=True),
                 outline_button("Volver", on_click=PublicOrderState.show_category(PublicOrderState.selected_category_id), navigation=True)),
-            rx.spacer(),
-            pill_button("Ver mi pedido", on_click=PublicOrderState.show_cart, navigation=True, background=RED),
             width="100%",
         ),
         rx.grid(
