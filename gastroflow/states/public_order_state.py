@@ -439,17 +439,6 @@ class PublicOrderState(rx.State):
         return "Cantidad de paquetes" if self._selected_presentation_row().get("unidades_fisicas", 1) > 1 else "Cantidad"
 
     @rx.var
-    def detail_units_summary(self) -> str:
-        presentation = self._selected_presentation_row()
-        if not presentation:
-            return ""
-        try:
-            quantity = int(self.detail_quantity)
-        except (TypeError, ValueError):
-            quantity = presentation["cantidad_minima"]
-        return f"{quantity * presentation['unidades_fisicas']} unidades para producción"
-
-    @rx.var
     def detail_base_price(self) -> str:
         return str(self._selected_presentation_row().get("precio", self.selected_product.get("precio", "0")))
 

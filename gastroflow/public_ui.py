@@ -380,17 +380,9 @@ def combo_option(option: rx.Var[dict]) -> rx.Component:
 def presentation_option(presentation: rx.Var[dict]) -> rx.Component:
     return rx.button(
         rx.vstack(
-            rx.text(presentation["nombre"], font_weight="900"),
-            rx.text("$", presentation["precio_display"], font_size="0.88rem"),
-            rx.cond(
-                presentation["regla_minima"].to(int) > 0,
-                rx.text(
-                    "Desde ", presentation["regla_minima"], ": $", presentation["regla_precio_display"],
-                    font_size="0.78rem", color=RED, font_weight="900",
-                ),
-                rx.fragment(),
-            ),
-            spacing="0", align="start",
+            rx.text(presentation["nombre"], font_weight="900", white_space="nowrap"),
+            rx.text("$", presentation["precio_display"], font_size="0.88rem", white_space="nowrap"),
+            spacing="0", align="center",
         ),
         type="button",
         on_click=PublicOrderState.select_presentation(presentation["id_str"]),
@@ -403,7 +395,9 @@ def presentation_option(presentation: rx.Var[dict]) -> rx.Component:
             "#eef5e9", "#fffdf5",
         ),
         color=GREEN,
-        padding="0.7rem 0.9rem",
+        padding="0.8rem 1.1rem",
+        min_width="9.75rem",
+        flex="1 1 9.75rem",
         border_radius="12px",
         cursor="pointer",
     )
@@ -520,11 +514,6 @@ def detail_view() -> rx.Component:
                         outline_button("+", custom_attrs={"data-quantity-step": "1"}, aria_label="Aumentar cantidad"),
                         align="center", spacing="2",
                     ),
-                ),
-                rx.cond(
-                    PublicOrderState.detail_units_summary != "",
-                    rx.text(PublicOrderState.detail_units_summary, color="#5a4b38", font_size="0.9rem"),
-                    rx.fragment(),
                 ),
                 rx.cond(
                     PublicOrderState.available_addons.length() > 0,
