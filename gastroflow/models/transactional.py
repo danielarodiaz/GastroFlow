@@ -118,6 +118,11 @@ class PedidoItemBase(SQLModel):
     precio_unitario: Decimal = Field(sa_column=money_column())
     subtotal: Decimal = Field(sa_column=money_column())
     es_especial: bool = Field(default=False)
+    presentacion_id: Optional[int] = Field(default=None, foreign_key="producto_presentacion.id")
+    presentacion_nombre: Optional[str] = Field(default=None, max_length=100)
+    cantidad_presentaciones: Optional[int] = Field(default=None)
+    unidades_por_presentacion: Optional[int] = Field(default=None)
+    precio_presentacion: Optional[Decimal] = Field(default=None, sa_column=money_column(nullable=True))
 
 
 class PedidoItem(PedidoItemBase, IdMixin, table=True):

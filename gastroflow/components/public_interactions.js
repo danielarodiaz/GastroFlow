@@ -61,9 +61,15 @@ function attachPublicInteractions(root) {
       const form = step.closest("form");
       if (!form || state.cart) return block(event);
       const input = form.querySelector('[name="detail_quantity"]');
-      const next = Math.max(1, (Number(input.value) || 1) + Number(step.dataset.quantityStep));
+      const minimum = Number(input.dataset.minimum) || 1;
+      const next = Math.max(minimum, (Number(input.value) || minimum) + Number(step.dataset.quantityStep));
       input.value = String(next);
       form.querySelector("[data-quantity-display]").textContent = String(next);
+      const price = form.querySelector("[data-presentation-price]");
+      const volumeMinimum = Number(input.dataset.volumeMinimum) || 0;
+      const amount = volumeMinimum && next >= volumeMinimum
+        ? input.dataset.volumePrice : input.dataset.basePrice;
+      if (price && amount) price.textContent = `$${Number(amount).toFixed(2).replace(".", ",")}`;
       return;
     }
     const button = event.target.closest("button[data-public-navigation]");

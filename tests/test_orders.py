@@ -10,6 +10,7 @@ from gastroflow.domain.errors import ValidationError
 from gastroflow.domain.order_state import assert_valid_order_transition
 from gastroflow.models import Categoria, ComboRegla, Producto, ProductoCategoria, Promocion, PromocionProducto
 from gastroflow.models import PromocionCategoria, PromocionItem
+from gastroflow.models import ProductoPresentacion, PresentacionCategoria, ReglaPrecioPresentacion
 from gastroflow.services.orders import EVENTS_CONTEXT_CODE, OrderItemInput, OrderService, normalize_phone
 
 
@@ -203,6 +204,82 @@ def test_order_transition_allows_expected_path() -> None:
 def test_order_transition_rejects_terminal_regression() -> None:
     with pytest.raises(ValidationError):
         assert_valid_order_transition(EstadoPedido.ENTREGADO, EstadoPedido.EN_PROCESO)
+
+
+def test_prepizza_presentations_use_packages_for_pricing_and_units_for_production() -> None:
+    with _session() as session:
+        ids = _catalog(session)
+        engine = session.get_bind()
+        ProductoPresentacion.__table__.create(engine)
+        PresentacionCategoria.__table__.create(engine)
+        ReglaPrecioPresentacion.__table__.create(engine)
+        pack = ProductoPresentacion(
+            producto_id=ids["prepizza"], codigo="PACK_3", nombre="Paquete x3",
+            unidades_fisicas=3,
+        )
+        session.add(pack)
+        session.flush()
+        session.add(PresentacionCategoria(
+            presentacion_id=pack.id or 0, categoria_id=ids["lista_comer"],
+            precio=Decimal("3500.00"), cantidad_minima_seleccion=1,
+        ))
+        session.add(ReglaPrecioPresentacion(
+            codigo="MAYORISTA_PREPIZZA_PACK_3", nombre="Precio mayorista",
+            presentacion_id=pack.id or 0, categoria_id=ids["lista_comer"],
+            cantidad_minima=5, precio_presentacion=Decimal("2500.00"),
+        ))
+        session.commit()
+
+        regular = OrderService(session)._price_items([
+            OrderItemInput(ids["prepizza"], 0, contexto_origen="LISTA_COMER",
+                           presentacion_id=pack.id, cantidad_presentaciones=4)
+        ])
+        wholesale = OrderService(session)._price_items([
+            OrderItemInput(ids["prepizza"], 0, contexto_origen="LISTA_COMER",
+                           presentacion_id=pack.id, cantidad_presentaciones=5)
+        ])
+
+        assert regular[0].item.cantidad == 12
+        assert regular[0].subtotal == Decimal("14000.00")
+        assert wholesale[0].item.cantidad == 15
+        assert wholesale[0].subtotal == Decimal("12500.00")
+        assert wholesale[0].promocion_nombre == "Precio mayorista"
+
+
+def test_event_prepizza_pack_starts_at_five_and_costs_3000_per_pack() -> None:
+    with _session() as session:
+        ids = _catalog(session)
+        engine = session.get_bind()
+        ProductoPresentacion.__table__.create(engine)
+        PresentacionCategoria.__table__.create(engine)
+        ReglaPrecioPresentacion.__table__.create(engine)
+        session.add(ProductoCategoria(
+            producto_id=ids["prepizza"], categoria_id=ids["eventos"], precio=Decimal("3000.00"),
+        ))
+        pack = ProductoPresentacion(
+            producto_id=ids["prepizza"], codigo="PACK_3", nombre="Paquete x3",
+            unidades_fisicas=3,
+        )
+        session.add(pack)
+        session.flush()
+        session.add(PresentacionCategoria(
+            presentacion_id=pack.id or 0, categoria_id=ids["eventos"],
+            precio=Decimal("3000.00"), cantidad_minima_seleccion=5,
+        ))
+        session.commit()
+
+        with pytest.raises(ValidationError, match="cantidad mínima.*5"):
+            OrderService(session)._price_items([
+                OrderItemInput(ids["prepizza"], 0, contexto_origen="EVENTOS",
+                               presentacion_id=pack.id, cantidad_presentaciones=4)
+            ])
+        priced = OrderService(session)._price_items([
+            OrderItemInput(ids["prepizza"], 0, contexto_origen="EVENTOS",
+                           presentacion_id=pack.id, cantidad_presentaciones=5)
+        ])
+
+        assert priced[0].item.cantidad == 15
+        assert priced[0].subtotal == Decimal("15000.00")
 
 
 def test_combo_price_uses_average_rule() -> None:

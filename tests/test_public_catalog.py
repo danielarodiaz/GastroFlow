@@ -214,7 +214,7 @@ def test_failed_catalog_read_can_be_retried():
     assert cache.get(lambda: "recovered") == "recovered"
 
 
-def test_catalog_join_uses_five_reads_and_filters_private_products(monkeypatch):
+def test_catalog_join_loads_presentations_and_filters_private_products(monkeypatch):
     engine = create_engine("sqlite://")
     Categoria.__table__.create(engine)
     # Test-only SQLite representation of PostgreSQL's JSONB photo list.
@@ -226,6 +226,9 @@ def test_catalog_join_uses_five_reads_and_filters_private_products(monkeypatch):
     app_state.ComboRegla.__table__.create(engine)
     Agregado.__table__.create(engine)
     AgregadoCategoria.__table__.create(engine)
+    app_state.ProductoPresentacion.__table__.create(engine)
+    app_state.PresentacionCategoria.__table__.create(engine)
+    app_state.ReglaPrecioPresentacion.__table__.create(engine)
     with Session(engine) as session:
         session.add_all([
             Categoria(id=1, codigo="PUBLIC", nombre="Público"),
@@ -245,7 +248,7 @@ def test_catalog_join_uses_five_reads_and_filters_private_products(monkeypatch):
     event.listen(engine, "before_cursor_execute", lambda conn, cursor, statement, *args: reads.append(statement))
     monkeypatch.setattr(app_state, "engine", engine)
     categories, products, relations, zones, combos, addons, addon_categories = app_state._public_catalog_rows()
-    assert len(reads) == 5
+    assert len(reads) == 8
     assert combos == []
     assert addons == []
     assert addon_categories == []

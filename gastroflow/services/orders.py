@@ -24,6 +24,9 @@ from gastroflow.models import (
     PedidoRead,
     Producto,
     ProductoCategoria,
+    ProductoPresentacion,
+    PresentacionCategoria,
+    ReglaPrecioPresentacion,
     Promocion,
     PromocionCategoria,
     PromocionItem,
@@ -56,6 +59,8 @@ class OrderItemInput:
     producto_combo_id: int | None = None
     contexto_origen: str | None = None
     agregados: tuple[OrderAddonInput, ...] = ()
+    presentacion_id: int | None = None
+    cantidad_presentaciones: int | None = None
 
 
 @dataclass(frozen=True)
@@ -185,6 +190,20 @@ class OrderService:
                 precio_unitario=priced_item.precio_unitario,
                 subtotal=priced_item.subtotal,
                 es_especial=priced_item.es_especial,
+                presentacion_id=priced_item.item.presentacion_id,
+                presentacion_nombre=(
+                    self.session.get(ProductoPresentacion, priced_item.item.presentacion_id).nombre
+                    if priced_item.item.presentacion_id else None
+                ),
+                cantidad_presentaciones=priced_item.item.cantidad_presentaciones,
+                unidades_por_presentacion=(
+                    priced_item.item.cantidad // priced_item.item.cantidad_presentaciones
+                    if priced_item.item.cantidad_presentaciones else None
+                ),
+                precio_presentacion=(
+                    self._money(priced_item.subtotal / priced_item.item.cantidad_presentaciones)
+                    if priced_item.item.cantidad_presentaciones else None
+                ),
             )
             self.session.add(pedido_item)
             self.session.flush()
@@ -374,13 +393,16 @@ class OrderService:
                         producto_id=item.producto_id,
                         cantidad=item.cantidad,
                         producto_combo_id=item.producto_combo_id,
+                        agregados=item.agregados,
+                        presentacion_id=item.presentacion_id,
+                        cantidad_presentaciones=item.cantidad_presentaciones,
                     )
                     for _, item in indexed_group
                 ]
                 priced_group = self._price_context_items(group_items, context, enforce_event_minimum=enforce_event_minimum)
                 for (index, _), priced_item in zip(indexed_group, priced_group):
                     grouped_results[index] = PricedItem(
-                        item=items[index],
+                        item=priced_item.item,
                         precio_unitario=priced_item.precio_unitario,
                         categoria_venta_id=priced_item.categoria_venta_id,
                         subtotal=priced_item.subtotal,
@@ -388,11 +410,14 @@ class OrderService:
                         categoria_venta_codigo=priced_item.categoria_venta_codigo,
                         precio_base=priced_item.precio_base,
                         es_especial=priced_item.es_especial,
+                        promocion_nombre=priced_item.promocion_nombre,
+                        agregados=priced_item.agregados,
                     )
             return [grouped_results[index] for index in range(len(items))]
 
-        products = self._load_products(items)
         origin_category = self._get_category_by_code(contexto_origen)
+        items, presentation_prices = self._normalize_presentations(items, origin_category)
+        products = self._load_products(items)
         sale_category = self._resolve_sale_category(
             items, contexto_origen, origin_category, enforce_event_minimum=enforce_event_minimum,
         )
@@ -419,11 +444,20 @@ class OrderService:
             product = products[item.producto_id]
             special = special_by_index[index]
             # Availability approval is independent from the applicable sales tariff.
-            base_price = self._item_base_price(product.id or 0, category_prices, is_combo=False)
+            presentation_price = presentation_prices.get(index)
+            base_price = (
+                presentation_price[0].precio / presentation_price[1]
+                if presentation_price is not None
+                else self._item_base_price(product.id or 0, category_prices, is_combo=False)
+            )
 
             requires_confirmation = special
             unit_price = self._money(base_price)
-            subtotal = self._money(base_price * item.cantidad)
+            subtotal = (
+                self._money(presentation_price[0].precio * (item.cantidad_presentaciones or 0))
+                if presentation_price is not None
+                else self._money(base_price * item.cantidad)
+            )
             if item.producto_combo_id is not None:
                 self._validate_combo_origin(item, origin_category)
                 combo_product = products[item.producto_combo_id]
@@ -447,9 +481,86 @@ class OrderService:
                     es_especial=special,
                 )
             )
+        priced_items = self._apply_presentation_volume_rules(priced_items, origin_category.id or 0)
         if sale_category.codigo in {EVENTS_CONTEXT_CODE, WHOLESALE_CONTEXT_CODE}:
             return priced_items
         return self._apply_quantity_promotions(priced_items, sale_category.id or 0)
+
+    def _normalize_presentations(
+        self, items: list[OrderItemInput], origin_category: Categoria,
+    ) -> tuple[list[OrderItemInput], dict[int, tuple[PresentacionCategoria, int]]]:
+        """Convert commercial packages into physical production units."""
+        presentation_ids = {item.presentacion_id for item in items if item.presentacion_id is not None}
+        if not presentation_ids:
+            return items, {}
+        presentations = {
+            row.id: row for row in self.session.exec(select(ProductoPresentacion).where(
+                ProductoPresentacion.id.in_(presentation_ids), ProductoPresentacion.activa == True,
+            )).all()
+        }
+        links = {
+            row.presentacion_id: row for row in self.session.exec(select(PresentacionCategoria).where(
+                PresentacionCategoria.presentacion_id.in_(presentation_ids),
+                PresentacionCategoria.categoria_id == origin_category.id,
+                PresentacionCategoria.activa == True,
+                PresentacionCategoria.visible == True,
+            )).all()
+        }
+        normalized: list[OrderItemInput] = []
+        prices: dict[int, tuple[PresentacionCategoria, int]] = {}
+        for index, item in enumerate(items):
+            if item.presentacion_id is None:
+                normalized.append(item)
+                continue
+            presentation = presentations.get(item.presentacion_id)
+            link = links.get(item.presentacion_id)
+            if presentation is None or link is None or presentation.producto_id != item.producto_id:
+                raise ValidationError("La presentación elegida no está disponible en esta categoría.")
+            if item.producto_combo_id is not None:
+                raise ValidationError("Las presentaciones no se pueden combinar como mitad y mitad.")
+            package_quantity = item.cantidad_presentaciones
+            if package_quantity is None or package_quantity < link.cantidad_minima_seleccion:
+                raise ValidationError(
+                    f"La cantidad mínima para {presentation.nombre} es {link.cantidad_minima_seleccion}."
+                )
+            normalized.append(replace(
+                item,
+                cantidad=package_quantity * presentation.unidades_fisicas,
+            ))
+            prices[index] = (link, presentation.unidades_fisicas)
+        return normalized, prices
+
+    def _apply_presentation_volume_rules(
+        self, priced_items: list[PricedItem], category_id: int,
+    ) -> list[PricedItem]:
+        presentation_ids = {
+            line.item.presentacion_id for line in priced_items if line.item.presentacion_id is not None
+        }
+        if not presentation_ids:
+            return priced_items
+        rules = self.session.exec(select(ReglaPrecioPresentacion).where(
+            ReglaPrecioPresentacion.presentacion_id.in_(presentation_ids),
+            ReglaPrecioPresentacion.categoria_id == category_id,
+            ReglaPrecioPresentacion.activa == True,
+        )).all()
+        result = list(priced_items)
+        for index, line in enumerate(priced_items):
+            quantity = line.item.cantidad_presentaciones or 0
+            eligible = [rule for rule in rules if rule.presentacion_id == line.item.presentacion_id
+                        and quantity >= rule.cantidad_minima]
+            if not eligible:
+                continue
+            rule = max(eligible, key=lambda candidate: candidate.cantidad_minima)
+            subtotal = self._money(rule.precio_presentacion * quantity)
+            if subtotal >= line.subtotal:
+                continue
+            result[index] = replace(
+                line,
+                subtotal=subtotal,
+                precio_unitario=self._money(subtotal / line.item.cantidad),
+                promocion_nombre=rule.nombre,
+            )
+        return result
 
     @staticmethod
     def _validate_combo_origin(item: OrderItemInput, category: Categoria) -> None:
@@ -560,6 +671,7 @@ class OrderService:
                 for index, line in enumerate(priced_items)
                 if line.item.producto_id in eligible_product_ids
                 and line.item.producto_combo_id is None
+                and line.item.presentacion_id is None
                 and line.precio_base is not None
             ]
             eligible_quantity = sum(priced_items[index].item.cantidad for index in eligible_indexes)

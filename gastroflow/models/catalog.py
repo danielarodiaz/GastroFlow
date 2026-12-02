@@ -87,6 +87,53 @@ class ProductoCategoriaRead(ProductoCategoriaBase):
     id: int
 
 
+class ProductoPresentacion(IdMixin, table=True):
+    __tablename__ = "producto_presentacion"
+    __table_args__ = (
+        UniqueConstraint("producto_id", "codigo", name="uq_producto_presentacion_codigo"),
+        CheckConstraint("unidades_fisicas > 0", name="ck_presentacion_unidades_fisicas"),
+    )
+
+    producto_id: int = Field(foreign_key="producto.id", index=True)
+    codigo: str = Field(max_length=50)
+    nombre: str = Field(max_length=100)
+    unidades_fisicas: int = Field(gt=0)
+    orden: int = Field(default=0)
+    activa: bool = Field(default=True, sa_column=Column(Boolean, nullable=False))
+
+
+class PresentacionCategoria(IdMixin, table=True):
+    __tablename__ = "presentacion_categoria"
+    __table_args__ = (
+        UniqueConstraint("presentacion_id", "categoria_id", name="uq_presentacion_categoria"),
+        CheckConstraint("cantidad_minima_seleccion > 0", name="ck_presentacion_categoria_minimo"),
+    )
+
+    presentacion_id: int = Field(foreign_key="producto_presentacion.id", index=True)
+    categoria_id: int = Field(foreign_key="categoria.id", index=True)
+    precio: Decimal = Field(sa_column=money_column())
+    cantidad_minima_seleccion: int = Field(default=1, gt=0)
+    orden: int = Field(default=0)
+    visible: bool = Field(default=True, sa_column=Column(Boolean, nullable=False))
+    activa: bool = Field(default=True, sa_column=Column(Boolean, nullable=False))
+
+
+class ReglaPrecioPresentacion(IdMixin, table=True):
+    __tablename__ = "regla_precio_presentacion"
+    __table_args__ = (
+        UniqueConstraint("codigo", name="uq_regla_precio_presentacion_codigo"),
+        CheckConstraint("cantidad_minima > 0", name="ck_regla_presentacion_minimo"),
+    )
+
+    codigo: str = Field(index=True, max_length=80)
+    nombre: str = Field(max_length=140)
+    presentacion_id: int = Field(foreign_key="producto_presentacion.id", index=True)
+    categoria_id: int = Field(foreign_key="categoria.id", index=True)
+    cantidad_minima: int = Field(gt=0)
+    precio_presentacion: Decimal = Field(sa_column=money_column())
+    activa: bool = Field(default=True, sa_column=Column(Boolean, nullable=False))
+
+
 class PromocionBase(SQLModel):
     codigo: str = Field(index=True, unique=True, max_length=80)
     nombre: str = Field(max_length=140)

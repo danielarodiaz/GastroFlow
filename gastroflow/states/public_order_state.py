@@ -26,6 +26,9 @@ from gastroflow.models import (
     ComboRegla,
     Producto,
     ProductoCategoria,
+    ProductoPresentacion,
+    PresentacionCategoria,
+    ReglaPrecioPresentacion,
     ZonaEnvio,
 )
 from gastroflow.services.brand_media import MENU_IMAGE_CONFIG_KEY
@@ -187,7 +190,7 @@ def _price_public_cart(inputs: list[OrderItemInput]):
 
 def _cart_input(item: dict[str, Any]) -> OrderItemInput:
     return OrderItemInput(
-        producto_id=int(item["producto_id"]), cantidad=int(item["cantidad"]),
+        producto_id=int(item["producto_id"]), cantidad=int(item.get("cantidad_fisica", item["cantidad"])),
         producto_combo_id=int(item.get("producto_combo_id") or 0) or None,
         contexto_origen=str(item.get("categoria_codigo") or DEFAULT_CONTEXT_CODE),
         agregados=tuple(
@@ -196,6 +199,10 @@ def _cart_input(item: dict[str, Any]) -> OrderItemInput:
                 cantidad=int(addon["cantidad"]),
             )
             for addon in item.get("agregados", [])
+        ),
+        presentacion_id=int(item.get("presentacion_id") or 0) or None,
+        cantidad_presentaciones=(
+            int(item["cantidad"]) if item.get("presentacion_id") else None
         ),
     )
 
@@ -221,8 +228,40 @@ def _public_catalog_rows():
         combos = session.exec(select(ComboRegla)).all()
         addons = session.exec(select(Agregado).where(Agregado.activo == True)).all()
         addon_categories = session.exec(select(AgregadoCategoria)).all()
+        presentations = session.exec(select(ProductoPresentacion).where(
+            ProductoPresentacion.activa == True
+        )).all()
+        presentation_categories = session.exec(select(PresentacionCategoria).where(
+            PresentacionCategoria.activa == True, PresentacionCategoria.visible == True,
+        )).all()
+        volume_rules = session.exec(select(ReglaPrecioPresentacion).where(
+            ReglaPrecioPresentacion.activa == True
+        )).all()
+        presentation_by_id = {row.id: row for row in presentations}
+        rules_by_link = {(row.presentacion_id, row.categoria_id): row for row in volume_rules}
+        by_product_category: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        for link in presentation_categories:
+            presentation = presentation_by_id.get(link.presentacion_id)
+            if presentation is None:
+                continue
+            rule = rules_by_link.get((link.presentacion_id, link.categoria_id))
+            by_product_category.setdefault((presentation.producto_id, link.categoria_id), []).append({
+                "id": presentation.id,
+                "id_str": str(presentation.id),
+                "nombre": presentation.nombre,
+                "unidades_fisicas": presentation.unidades_fisicas,
+                "precio": str(link.precio),
+                "precio_display": _money_text(link.precio),
+                "cantidad_minima": link.cantidad_minima_seleccion,
+                "orden": link.orden,
+                "regla_minima": rule.cantidad_minima if rule else 0,
+                "regla_precio": str(rule.precio_presentacion) if rule else "",
+                "regla_precio_display": _money_text(rule.precio_presentacion) if rule else "",
+            })
     categories = {category.id: category for category, _, _ in rows}
     products = {product.id: product for _, _, product in rows if product is not None}
+    for product in products.values():
+        object.__setattr__(product, "_presentations_by_category", by_product_category)
     relations = [relation for _, relation, product in rows if relation is not None and product is not None]
     return (
         list(categories.values()), list(products.values()), relations, zones, combos,
@@ -292,6 +331,7 @@ class PublicOrderState(rx.State):
     zones: list[dict[str, Any]] = []
     cart: list[dict[str, Any]] = []
     selected_product: dict[str, Any] = {}
+    selected_presentation_id: str = ""
     selected_category_id: str = ""
     view: str = "categories"
     detail_quantity: str = "1"
@@ -370,7 +410,55 @@ class PublicOrderState(rx.State):
     def detail_price_display(self) -> str:
         if self.pizza_mode == "Mitad y mitad":
             return next((option["precio_display"] for option in self.combo_options if option["id_str"] == self.selected_combo_id), "—")
+        presentation = self._selected_presentation_row()
+        if presentation:
+            try:
+                quantity = int(self.detail_quantity)
+            except (TypeError, ValueError):
+                quantity = presentation["cantidad_minima"]
+            if presentation.get("regla_minima", 0) and quantity >= presentation["regla_minima"]:
+                return presentation["regla_precio_display"]
+            return presentation["precio_display"]
         return _money_text(self.selected_product.get("precio", "0"))
+
+    @rx.var
+    def selected_presentation(self) -> dict[str, Any]:
+        return self._selected_presentation_row()
+
+    def _selected_presentation_row(self) -> dict[str, Any]:
+        return next((row for row in self.selected_product.get("presentaciones", [])
+                     if row["id_str"] == self.selected_presentation_id), {})
+
+    @rx.var
+    def detail_minimum_quantity(self) -> int:
+        return int(self._selected_presentation_row().get("cantidad_minima", 1))
+
+    @rx.var
+    def detail_quantity_label(self) -> str:
+        return "Cantidad de paquetes" if self._selected_presentation_row().get("unidades_fisicas", 1) > 1 else "Cantidad"
+
+    @rx.var
+    def detail_units_summary(self) -> str:
+        presentation = self._selected_presentation_row()
+        if not presentation:
+            return ""
+        try:
+            quantity = int(self.detail_quantity)
+        except (TypeError, ValueError):
+            quantity = presentation["cantidad_minima"]
+        return f"{quantity * presentation['unidades_fisicas']} unidades para producción"
+
+    @rx.var
+    def detail_base_price(self) -> str:
+        return str(self._selected_presentation_row().get("precio", self.selected_product.get("precio", "0")))
+
+    @rx.var
+    def detail_volume_minimum(self) -> int:
+        return int(self._selected_presentation_row().get("regla_minima", 0))
+
+    @rx.var
+    def detail_volume_price(self) -> str:
+        return str(self._selected_presentation_row().get("regla_precio", ""))
 
     @rx.var
     def available_addons(self) -> list[dict[str, Any]]:
@@ -389,7 +477,7 @@ class PublicOrderState(rx.State):
     @rx.var
     def events_minimum_message(self) -> str:
         units = sum(
-            int(item["cantidad"]) for item in self.cart
+            int(item.get("cantidad_fisica", item["cantidad"])) for item in self.cart
             if item.get("categoria_codigo") == EVENTS_CONTEXT_CODE
         )
         has_events = any(item.get("categoria_codigo") == EVENTS_CONTEXT_CODE for item in self.cart)
@@ -477,6 +565,11 @@ class PublicOrderState(rx.State):
                 "orden": product_category.orden,
                 "destacado": product_category.destacado,
                 "es_especial": product_category.permite_pedido_especial,
+                "presentaciones": sorted(
+                    getattr(product, "_presentations_by_category", {}).get(
+                        (product.id, product_category.categoria_id), []
+                    ), key=lambda row: (row["orden"], row["nombre"]),
+                ),
             }
             for product_category in sorted(product_categories, key=lambda item: (item.orden, item.id or 0))
             if product_category.categoria_id in category_names
@@ -506,6 +599,7 @@ class PublicOrderState(rx.State):
         self.selected_product = {}
         self.pizza_mode = "Un solo sabor"
         self.selected_combo_id = ""
+        self.selected_presentation_id = ""
         self.selected_addons = {}
         self.message = ""
 
@@ -519,6 +613,7 @@ class PublicOrderState(rx.State):
         self.selected_product = {}
         self.pizza_mode = "Un solo sabor"
         self.selected_combo_id = ""
+        self.selected_presentation_id = ""
         self.selected_addons = {}
         self.view = "products"
         self.message = ""
@@ -549,7 +644,13 @@ class PublicOrderState(rx.State):
         self.pizza_mode = "Un solo sabor"
         self.selected_combo_id = ""
         self.selected_addons = {}
-        self.detail_quantity = "1"
+        presentations = product.get("presentaciones", [])
+        if presentations:
+            self.selected_presentation_id = presentations[0]["id_str"]
+            self.detail_quantity = str(presentations[0]["cantidad_minima"])
+        else:
+            self.selected_presentation_id = ""
+            self.detail_quantity = "1"
         self.view = "detail"
         self.message = ""
 
@@ -567,6 +668,15 @@ class PublicOrderState(rx.State):
             self.selected_combo_id = product_id
             self.message = ""
 
+    def select_presentation(self, presentation_id: str) -> None:
+        presentation = next((row for row in self.selected_product.get("presentaciones", [])
+                             if row["id_str"] == presentation_id), None)
+        if presentation is None:
+            return
+        self.selected_presentation_id = presentation_id
+        self.detail_quantity = str(presentation["cantidad_minima"])
+        self.message = ""
+
     def set_selected_addon(self, addon_id: int, checked: bool) -> None:
         if not any(addon["id"] == addon_id for addon in self.available_addons):
             return
@@ -583,14 +693,16 @@ class PublicOrderState(rx.State):
             quantity = int(self.detail_quantity)
         except (TypeError, ValueError):
             quantity = 0
-        self.detail_quantity = str(max(1, quantity + 1))
+        minimum = int(self._selected_presentation_row().get("cantidad_minima", 1))
+        self.detail_quantity = str(max(minimum, quantity + 1))
 
     def decrement_detail_quantity(self) -> None:
         try:
             quantity = int(self.detail_quantity)
         except (TypeError, ValueError):
             quantity = 1
-        self.detail_quantity = str(max(1, quantity - 1))
+        minimum = int(self._selected_presentation_row().get("cantidad_minima", 1))
+        self.detail_quantity = str(max(minimum, quantity - 1))
 
     async def add_selected_to_cart(self, form_data: dict[str, Any] | None = None):
         try:
@@ -618,6 +730,18 @@ class PublicOrderState(rx.State):
         combo_id = 0
         price = Decimal(str(self.selected_product["precio"]))
         name = self.selected_product["nombre"]
+        presentation = self._selected_presentation_row()
+        if self.selected_product.get("presentaciones") and not presentation:
+            self.message = "Elegí una presentación."
+            return
+        if presentation and quantity < int(presentation["cantidad_minima"]):
+            self.message = f"La cantidad mínima para {presentation['nombre']} es {presentation['cantidad_minima']}."
+            return
+        presentation_id = int(presentation.get("id", 0)) if presentation else 0
+        units_per_presentation = int(presentation.get("unidades_fisicas", 1)) if presentation else 1
+        if presentation:
+            price = Decimal(presentation["precio"])
+            name = f"{name} · {presentation['nombre']}"
         if self.pizza_mode == "Mitad y mitad":
             option = next((option for option in self.combo_options if option["id_str"] == self.selected_combo_id), None)
             if option is None:
@@ -647,12 +771,14 @@ class PublicOrderState(rx.State):
             if (
                 _pizza_key(int(item["producto_id"]), int(item.get("producto_combo_id") or 0)) == _pizza_key(product_id, combo_id)
                 and item["categoria_codigo"] == self.selected_product["categoria_codigo"]
+                and int(item.get("presentacion_id") or 0) == presentation_id
                 and tuple(sorted(
                     (int(addon["id"]), int(addon["cantidad"]))
                     for addon in item.get("agregados", [])
                 )) == addon_key
             ):
                 item["cantidad"] = int(item["cantidad"]) + quantity
+                item["cantidad_fisica"] = int(item["cantidad"]) * units_per_presentation
                 cart[index] = item
                 break
         else:
@@ -668,6 +794,10 @@ class PublicOrderState(rx.State):
                     "precio": str(price),
                     "precio_display": _money_text(price),
                     "cantidad": quantity,
+                    "cantidad_fisica": quantity * units_per_presentation,
+                    "presentacion_id": presentation_id,
+                    "presentacion_nombre": presentation.get("nombre", "") if presentation else "",
+                    "unidades_por_presentacion": units_per_presentation,
                     "subtotal": str(price * Decimal(quantity)),
                     "subtotal_display": _money_text(price * Decimal(quantity)),
                     "base_subtotal_display": _money_text(price * Decimal(quantity)),
@@ -703,6 +833,7 @@ class PublicOrderState(rx.State):
         category_code: str,
         combo_product_id: int = 0,
         addon_key: str | None = None,
+        presentation_id: int = 0,
     ):
         if self.is_updating_cart or self.registered_order_code or self.is_submitting:
             return
@@ -712,6 +843,7 @@ class PublicOrderState(rx.State):
                 _pizza_key(int(item["producto_id"]), int(item.get("producto_combo_id") or 0)) == _pizza_key(int(product_id), int(combo_product_id))
                 and item["categoria_codigo"] == category_code
                 and (addon_key is None or item.get("addon_key", "") == addon_key)
+                and int(item.get("presentacion_id") or 0) == int(presentation_id)
             )
         ]
         self.is_updating_cart = True

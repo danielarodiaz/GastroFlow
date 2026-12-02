@@ -44,6 +44,9 @@ from gastroflow.models import (
     PedidoRevision,
     Producto,
     ProductoCategoria,
+    ProductoPresentacion,
+    PresentacionCategoria,
+    ReglaPrecioPresentacion,
     Promocion,
     PromocionCategoria,
     PromocionItem,
@@ -871,6 +874,8 @@ def _render_promotions() -> None:
         st.info("Solo Admin puede modificar promociones.")
         return
     _render_promotion_editor(promos, products)
+    st.divider()
+    _render_presentation_pricing_editor(products)
 
 
 def _render_admin() -> None:
@@ -1605,6 +1610,171 @@ def _render_promotion_editor(promos: list[Promocion], products: list[Producto]) 
 
 
 @st.fragment
+def _render_presentation_pricing_editor(products: list[Producto]) -> None:
+    st.subheader("Presentaciones y precios por volumen")
+    st.caption(
+        "Configura paquetes reutilizables, dónde se ofrecen y desde qué cantidad cambia su precio. "
+        "La cantidad física se usa en cocina; el cliente elige cantidad de presentaciones."
+    )
+    with Session(engine) as session:
+        presentations = session.exec(select(ProductoPresentacion).order_by(
+            ProductoPresentacion.producto_id, ProductoPresentacion.orden
+        )).all()
+        categories = session.exec(select(Categoria).where(
+            Categoria.activa == True, Categoria.es_automatica == False,
+        ).order_by(Categoria.orden, Categoria.nombre)).all()
+        links = session.exec(select(PresentacionCategoria).order_by(
+            PresentacionCategoria.categoria_id, PresentacionCategoria.orden
+        )).all()
+        rules = session.exec(select(ReglaPrecioPresentacion).order_by(ReglaPrecioPresentacion.codigo)).all()
+    product_names = {product.id: product.nombre for product in products}
+    category_names = {category.id: category.nombre for category in categories}
+    presentation_names = {
+        row.id: f"{product_names.get(row.producto_id, 'Producto')} · {row.nombre} ({row.unidades_fisicas} u.)"
+        for row in presentations
+    }
+    definition_tab, availability_tab, volume_tab = st.tabs([
+        "Definiciones", "Disponibilidad y precio", "Precio por volumen",
+    ])
+
+    with definition_tab:
+        options = {"Nueva presentación": None, **{f"{row.id} | {presentation_names[row.id]}": row for row in presentations}}
+        selected = options[st.selectbox("Presentación", list(options), key="presentation_definition")]
+        with st.form(f"presentation_definition_{selected.id if selected else 'new'}"):
+            product_id = st.selectbox(
+                "Producto", list(product_names), index=(list(product_names).index(selected.producto_id) if selected else 0),
+                format_func=product_names.get,
+            )
+            code = st.text_input("Código", value=selected.codigo if selected else "")
+            name = st.text_input("Nombre visible", value=selected.nombre if selected else "")
+            units = st.number_input("Unidades físicas por presentación", min_value=1,
+                                    value=selected.unidades_fisicas if selected else 1, step=1)
+            order = st.number_input("Orden", value=selected.orden if selected else 0, step=1)
+            active = st.checkbox("Activa", value=selected.activa if selected else True)
+            save = st.form_submit_button("Guardar presentación", use_container_width=True)
+        if save:
+            try:
+                if not code.strip() or not name.strip():
+                    raise ValueError("Código y nombre son obligatorios.")
+                with Session(engine) as session:
+                    row = session.get(ProductoPresentacion, selected.id) if selected else ProductoPresentacion(
+                        producto_id=int(product_id), codigo=code.strip().upper(), nombre=name.strip(),
+                        unidades_fisicas=int(units), orden=int(order), activa=active,
+                    )
+                    if row is None:
+                        raise ValueError("La presentación ya no existe.")
+                    row.producto_id = int(product_id)
+                    row.codigo = code.strip().upper()
+                    row.nombre = name.strip()
+                    row.unidades_fisicas = int(units)
+                    row.orden = int(order)
+                    row.activa = active
+                    session.add(row)
+                    session.commit()
+                st.success("Presentación guardada.")
+                st.rerun()
+            except Exception as exc:
+                _render_action_error("No se pudo guardar la presentación.", exc)
+
+    with availability_tab:
+        options = {"Nueva disponibilidad": None, **{
+            f"{row.id} | {presentation_names.get(row.presentacion_id, row.presentacion_id)} · {category_names.get(row.categoria_id, '')}": row
+            for row in links
+        }}
+        selected = options[st.selectbox("Configuración", list(options), key="presentation_availability")]
+        with st.form(f"presentation_availability_{selected.id if selected else 'new'}"):
+            presentation_id = st.selectbox(
+                "Presentación", list(presentation_names),
+                index=(list(presentation_names).index(selected.presentacion_id) if selected else 0),
+                format_func=presentation_names.get,
+            )
+            category_id = st.selectbox(
+                "Categoría", list(category_names),
+                index=(list(category_names).index(selected.categoria_id) if selected else 0),
+                format_func=category_names.get,
+            )
+            price = st.number_input("Precio por presentación", min_value=0.0,
+                                    value=float(selected.precio) if selected else 0.0, step=100.0)
+            minimum = st.number_input("Cantidad mínima inicial", min_value=1,
+                                      value=selected.cantidad_minima_seleccion if selected else 1, step=1)
+            order = st.number_input("Orden", value=selected.orden if selected else 0, step=1)
+            visible = st.checkbox("Visible al cliente", value=selected.visible if selected else True)
+            active = st.checkbox("Activa", value=selected.activa if selected else True)
+            save = st.form_submit_button("Guardar disponibilidad", use_container_width=True)
+        if save:
+            try:
+                with Session(engine) as session:
+                    row = session.get(PresentacionCategoria, selected.id) if selected else PresentacionCategoria(
+                        presentacion_id=int(presentation_id), categoria_id=int(category_id),
+                        precio=Decimal(str(price)), cantidad_minima_seleccion=int(minimum),
+                        orden=int(order), visible=visible, activa=active,
+                    )
+                    if row is None:
+                        raise ValueError("La configuración ya no existe.")
+                    row.presentacion_id = int(presentation_id)
+                    row.categoria_id = int(category_id)
+                    row.precio = Decimal(str(price)).quantize(Decimal("0.01"))
+                    row.cantidad_minima_seleccion = int(minimum)
+                    row.orden = int(order)
+                    row.visible = visible
+                    row.activa = active
+                    session.add(row)
+                    session.commit()
+                st.success("Disponibilidad guardada.")
+                st.rerun()
+            except Exception as exc:
+                _render_action_error("No se pudo guardar la disponibilidad.", exc)
+
+    with volume_tab:
+        options = {"Nueva regla": None, **{f"{row.id} | {row.nombre}": row for row in rules}}
+        selected = options[st.selectbox("Regla", list(options), key="presentation_volume_rule")]
+        with st.form(f"presentation_volume_{selected.id if selected else 'new'}"):
+            code = st.text_input("Código", value=selected.codigo if selected else "")
+            name = st.text_input("Nombre", value=selected.nombre if selected else "Precio mayorista")
+            presentation_id = st.selectbox(
+                "Presentación", list(presentation_names),
+                index=(list(presentation_names).index(selected.presentacion_id) if selected else 0),
+                format_func=presentation_names.get,
+            )
+            category_id = st.selectbox(
+                "Categoría", list(category_names),
+                index=(list(category_names).index(selected.categoria_id) if selected else 0),
+                format_func=category_names.get,
+            )
+            minimum = st.number_input("Desde cuántas presentaciones", min_value=1,
+                                      value=selected.cantidad_minima if selected else 5, step=1)
+            price = st.number_input("Precio por presentación", min_value=0.0,
+                                    value=float(selected.precio_presentacion) if selected else 0.0, step=100.0)
+            active = st.checkbox("Activa", value=selected.activa if selected else True)
+            save = st.form_submit_button("Guardar regla", use_container_width=True)
+        if save:
+            try:
+                if not code.strip() or not name.strip():
+                    raise ValueError("Código y nombre son obligatorios.")
+                with Session(engine) as session:
+                    row = session.get(ReglaPrecioPresentacion, selected.id) if selected else ReglaPrecioPresentacion(
+                        codigo=code.strip().upper(), nombre=name.strip(), presentacion_id=int(presentation_id),
+                        categoria_id=int(category_id), cantidad_minima=int(minimum),
+                        precio_presentacion=Decimal(str(price)), activa=active,
+                    )
+                    if row is None:
+                        raise ValueError("La regla ya no existe.")
+                    row.codigo = code.strip().upper()
+                    row.nombre = name.strip()
+                    row.presentacion_id = int(presentation_id)
+                    row.categoria_id = int(category_id)
+                    row.cantidad_minima = int(minimum)
+                    row.precio_presentacion = Decimal(str(price)).quantize(Decimal("0.01"))
+                    row.activa = active
+                    session.add(row)
+                    session.commit()
+                st.success("Regla de volumen guardada.")
+                st.rerun()
+            except Exception as exc:
+                _render_action_error("No se pudo guardar la regla de volumen.", exc)
+
+
+@st.fragment
 def _render_expense_form() -> None:
     expense_success_message = st.session_state.pop("expense_success_message", "")
     if expense_success_message:
@@ -2214,6 +2384,15 @@ def _load_order_rows(
                 "combo": combo.nombre if combo else "",
                 "categoria": category.nombre,
                 "cantidad": item.cantidad,
+                "cantidad_presentaciones": item.cantidad_presentaciones,
+                "presentacion": item.presentacion_nombre or "",
+                "unidades_por_presentacion": item.unidades_por_presentacion,
+                "cantidad_descripcion": (
+                    f"{item.cantidad_presentaciones} × {item.presentacion_nombre} "
+                    f"({item.cantidad} unidades)"
+                    if item.cantidad_presentaciones and item.presentacion_nombre
+                    else f"{item.cantidad} unidades"
+                ),
                 "precio_unitario_raw": item.precio_unitario,
                 "subtotal_raw": item.subtotal,
                 "precio_unitario": _money_text(item.precio_unitario),

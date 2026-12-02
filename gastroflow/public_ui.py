@@ -377,6 +377,38 @@ def combo_option(option: rx.Var[dict]) -> rx.Component:
     return rx.select.item(option["nombre"], value=option["id_str"])
 
 
+def presentation_option(presentation: rx.Var[dict]) -> rx.Component:
+    return rx.button(
+        rx.vstack(
+            rx.text(presentation["nombre"], font_weight="900"),
+            rx.text("$", presentation["precio_display"], font_size="0.88rem"),
+            rx.cond(
+                presentation["regla_minima"] > 0,
+                rx.text(
+                    "Desde ", presentation["regla_minima"], ": $", presentation["regla_precio_display"],
+                    font_size="0.78rem", color=RED, font_weight="900",
+                ),
+                rx.fragment(),
+            ),
+            spacing="0", align="start",
+        ),
+        type="button",
+        on_click=PublicOrderState.select_presentation(presentation["id_str"]),
+        border=rx.cond(
+            PublicOrderState.selected_presentation_id == presentation["id_str"],
+            f"2px solid {GREEN}", "1px solid rgba(23, 46, 29, 0.18)",
+        ),
+        background=rx.cond(
+            PublicOrderState.selected_presentation_id == presentation["id_str"],
+            "#eef5e9", "#fffdf5",
+        ),
+        color=GREEN,
+        padding="0.7rem 0.9rem",
+        border_radius="12px",
+        cursor="pointer",
+    )
+
+
 def addon_option(addon: rx.Var[dict]) -> rx.Component:
     return rx.hstack(
         rx.checkbox(
@@ -455,18 +487,44 @@ def detail_view() -> rx.Component:
                     ),
                     rx.fragment(),
                 ),
-                rx.text("$", PublicOrderState.detail_price_display, font_size="1.8rem", font_weight="900"),
+                rx.text("$", PublicOrderState.detail_price_display, font_size="1.8rem", font_weight="900",
+                        custom_attrs={"data-presentation-price": "true"}),
+                rx.cond(
+                    PublicOrderState.selected_product["presentaciones"].length() > 0,
+                    field(
+                        "Presentación",
+                        rx.flex(
+                            rx.foreach(PublicOrderState.selected_product["presentaciones"], presentation_option),
+                            gap="0.6rem", flex_wrap="wrap", width="100%",
+                        ),
+                    ),
+                    rx.fragment(),
+                ),
                 field(
-                    "Cantidad",
+                    PublicOrderState.detail_quantity_label,
                     rx.hstack(
-                        rx.el.input(name="detail_quantity", type="hidden", default_value="1"),
+                        rx.el.input(
+                            name="detail_quantity", type="hidden",
+                            default_value=PublicOrderState.detail_quantity,
+                            custom_attrs={
+                                "data-minimum": PublicOrderState.detail_minimum_quantity,
+                                "data-base-price": PublicOrderState.detail_base_price,
+                                "data-volume-minimum": PublicOrderState.detail_volume_minimum,
+                                "data-volume-price": PublicOrderState.detail_volume_price,
+                            },
+                        ),
                         outline_button("−", custom_attrs={"data-quantity-step": "-1"}, aria_label="Disminuir cantidad"),
-                        rx.el.output("1", custom_attrs={"data-quantity-display": "true"},
+                        rx.el.output(PublicOrderState.detail_quantity, custom_attrs={"data-quantity-display": "true"},
                             aria_live="polite", min_width="3rem", text_align="center",
                             font_size="1.15rem", font_weight="900", color=GREEN),
                         outline_button("+", custom_attrs={"data-quantity-step": "1"}, aria_label="Aumentar cantidad"),
                         align="center", spacing="2",
                     ),
+                ),
+                rx.cond(
+                    PublicOrderState.detail_units_summary != "",
+                    rx.text(PublicOrderState.detail_units_summary, color="#5a4b38", font_size="0.9rem"),
+                    rx.fragment(),
                 ),
                 rx.cond(
                     PublicOrderState.available_addons.length() > 0,
@@ -504,7 +562,11 @@ def cart_item(item: rx.Var[dict]) -> rx.Component:
             rx.text(item["nombre"], font_weight="900", color=GREEN),
             rx.text(item["categoria_display"], color=RED, font_size="0.88rem"),
             rx.cond(item.get("es_especial", False), rx.text("Pedido especial · Disponibilidad pendiente de aceptación", color=RED, font_weight="900", font_size="0.88rem"), rx.fragment()),
-            rx.text("Cantidad: ", item["cantidad"], " | Subtotal: $", item["subtotal_display"], color="#725f45"),
+            rx.text(
+                rx.cond(item.get("presentacion_id", 0) > 0, "Paquetes: ", "Cantidad: "),
+                item["cantidad"], " | Unidades: ", item.get("cantidad_fisica", item["cantidad"]),
+                " | Subtotal: $", item["subtotal_display"], color="#725f45",
+            ),
             rx.cond(
                 item.get("agregados_display", "") != "",
                 rx.text("Agregados: ", item.get("agregados_display", ""), color=GREEN, font_size="0.88rem"),
@@ -521,7 +583,7 @@ def cart_item(item: rx.Var[dict]) -> rx.Component:
         ),
         outline_button("Quitar", on_click=PublicOrderState.remove_cart_item(
             item["producto_id"], item["categoria_codigo"],
-            item.get("producto_combo_id", 0), item.get("addon_key", ""),
+            item.get("producto_combo_id", 0), item.get("addon_key", ""), item.get("presentacion_id", 0),
         ), disabled=PublicOrderState.is_updating_cart | PublicOrderState.is_submitting | (PublicOrderState.registered_order_code != "")),
         width="100%",
         padding="0.85rem",
