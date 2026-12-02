@@ -383,7 +383,7 @@ def presentation_option(presentation: rx.Var[dict]) -> rx.Component:
             rx.text(presentation["nombre"], font_weight="900"),
             rx.text("$", presentation["precio_display"], font_size="0.88rem"),
             rx.cond(
-                presentation["regla_minima"] > 0,
+                presentation["regla_minima"].to(int) > 0,
                 rx.text(
                     "Desde ", presentation["regla_minima"], ": $", presentation["regla_precio_display"],
                     font_size="0.78rem", color=RED, font_weight="900",
@@ -490,11 +490,11 @@ def detail_view() -> rx.Component:
                 rx.text("$", PublicOrderState.detail_price_display, font_size="1.8rem", font_weight="900",
                         custom_attrs={"data-presentation-price": "true"}),
                 rx.cond(
-                    PublicOrderState.selected_product["presentaciones"].length() > 0,
+                    PublicOrderState.selected_presentations.length() > 0,
                     field(
                         "Presentación",
                         rx.flex(
-                            rx.foreach(PublicOrderState.selected_product["presentaciones"], presentation_option),
+                            rx.foreach(PublicOrderState.selected_presentations, presentation_option),
                             gap="0.6rem", flex_wrap="wrap", width="100%",
                         ),
                     ),
@@ -563,7 +563,7 @@ def cart_item(item: rx.Var[dict]) -> rx.Component:
             rx.text(item["categoria_display"], color=RED, font_size="0.88rem"),
             rx.cond(item.get("es_especial", False), rx.text("Pedido especial · Disponibilidad pendiente de aceptación", color=RED, font_weight="900", font_size="0.88rem"), rx.fragment()),
             rx.text(
-                rx.cond(item.get("presentacion_id", 0) > 0, "Paquetes: ", "Cantidad: "),
+                rx.cond(item.get("presentacion_id", 0).to(int) > 0, "Paquetes: ", "Cantidad: "),
                 item["cantidad"], " | Unidades: ", item.get("cantidad_fisica", item["cantidad"]),
                 " | Subtotal: $", item["subtotal_display"], color="#725f45",
             ),

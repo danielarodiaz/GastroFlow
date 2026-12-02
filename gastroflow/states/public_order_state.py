@@ -331,6 +331,7 @@ class PublicOrderState(rx.State):
     zones: list[dict[str, Any]] = []
     cart: list[dict[str, Any]] = []
     selected_product: dict[str, Any] = {}
+    selected_presentations: list[dict[str, Any]] = []
     selected_presentation_id: str = ""
     selected_category_id: str = ""
     view: str = "categories"
@@ -426,7 +427,7 @@ class PublicOrderState(rx.State):
         return self._selected_presentation_row()
 
     def _selected_presentation_row(self) -> dict[str, Any]:
-        return next((row for row in self.selected_product.get("presentaciones", [])
+        return next((row for row in self.selected_presentations
                      if row["id_str"] == self.selected_presentation_id), {})
 
     @rx.var
@@ -597,6 +598,7 @@ class PublicOrderState(rx.State):
         self.selected_category_id = ""
         self.visible_products = []
         self.selected_product = {}
+        self.selected_presentations = []
         self.pizza_mode = "Un solo sabor"
         self.selected_combo_id = ""
         self.selected_presentation_id = ""
@@ -611,6 +613,7 @@ class PublicOrderState(rx.State):
             product for product in self.products if str(product["categoria_id"]) == str(category_id) and not product.get("es_especial", False)
         ]
         self.selected_product = {}
+        self.selected_presentations = []
         self.pizza_mode = "Un solo sabor"
         self.selected_combo_id = ""
         self.selected_presentation_id = ""
@@ -637,14 +640,17 @@ class PublicOrderState(rx.State):
         ), {})
         if not product or (product.get("es_especial", False) and not self.special_catalog):
             self.selected_product = {}
+            self.selected_presentations = []
+            self.selected_presentation_id = ""
             self.view = "products"
             self.message = "Este producto no está disponible en la categoría seleccionada."
             return
         self.selected_product = product
+        self.selected_presentations = list(product.get("presentaciones", []))
         self.pizza_mode = "Un solo sabor"
         self.selected_combo_id = ""
         self.selected_addons = {}
-        presentations = product.get("presentaciones", [])
+        presentations = self.selected_presentations
         if presentations:
             self.selected_presentation_id = presentations[0]["id_str"]
             self.detail_quantity = str(presentations[0]["cantidad_minima"])
@@ -669,7 +675,7 @@ class PublicOrderState(rx.State):
             self.message = ""
 
     def select_presentation(self, presentation_id: str) -> None:
-        presentation = next((row for row in self.selected_product.get("presentaciones", [])
+        presentation = next((row for row in self.selected_presentations
                              if row["id_str"] == presentation_id), None)
         if presentation is None:
             return
@@ -731,7 +737,7 @@ class PublicOrderState(rx.State):
         price = Decimal(str(self.selected_product["precio"]))
         name = self.selected_product["nombre"]
         presentation = self._selected_presentation_row()
-        if self.selected_product.get("presentaciones") and not presentation:
+        if self.selected_presentations and not presentation:
             self.message = "Elegí una presentación."
             return
         if presentation and quantity < int(presentation["cantidad_minima"]):
